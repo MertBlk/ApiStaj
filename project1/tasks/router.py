@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 import uuid
+from enum import Enum
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from auth.utils import UserInfo, get_current_user, require_role
-from tasks.models import PaginatedTasks, Task, TaskCreate, TaskUpdate, tasks_db
+from tasks.models import PaginatedTasks, Task, TaskCreate, TaskStatus, TaskUpdate, tasks_db, save_tasks
+
+
+class SortField(str, Enum):
+    title = "title"
+    status = "status"
+
+
+class SortOrder(str, Enum):
+    asc = "asc"
+    desc = "desc"
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -29,6 +41,7 @@ def create_task(
         status=payload.status,
     )
     tasks_db[task.id] = task
+    save_tasks(tasks_db)
     return task
 
 
@@ -36,9 +49,27 @@ def create_task(
 def list_tasks(
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50),
-    current_user: UserInfo = Depends(get_current_user),
+    status_filter: Optional[TaskStatus] = Query(None, alias="status", description="pending | completed"),
+    search: Optional[str] = Query(None, description="title içinde arama"),
+    sort_by: SortField = Query(SortField.title, description="Sıralama alanı"),
+    order: SortOrder = Query(SortOrder.asc, description="asc | desc"),
 ) -> PaginatedTasks:
     all_tasks = list(tasks_db.values())
+
+    # --- Filtreleme ---
+    if status_filter is not None:
+        all_tasks = [t for t in all_tasks if t.status == status_filter]
+
+    if search:
+        all_tasks = [t for t in all_tasks if search.lower() in t.title.lower()]
+
+    # --- Sıralama ---
+    all_tasks.sort(
+        key=lambda t: getattr(t, sort_by.value).lower() if isinstance(getattr(t, sort_by.value), str) else getattr(t, sort_by.value),
+        reverse=(order == SortOrder.desc),
+    )
+
+    # --- Sayfalama ---
     total = len(all_tasks)
     start = (page - 1) * limit
     end = start + limit
@@ -48,7 +79,6 @@ def list_tasks(
 @router.get("/{task_id}", response_model=Task, status_code=status.HTTP_200_OK)
 def get_task(
     task_id: str,
-    current_user: UserInfo = Depends(get_current_user),
 ) -> Task:
     task = tasks_db.get(task_id)
     if task is None:
@@ -70,6 +100,7 @@ def update_task(
     updated_data.update(patch_data)
     updated_task = Task(**updated_data)
     tasks_db[task_id] = updated_task
+    save_tasks(tasks_db)
     return updated_task
 
 
@@ -81,4 +112,5 @@ def delete_task(
     if task_id not in tasks_db:
         raise _not_found(task_id)
     del tasks_db[task_id]
+    save_tasks(tasks_db)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
